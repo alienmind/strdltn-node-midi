@@ -26,9 +26,12 @@ and then makes a GitHub Release of the tag with:
 | `midi-win32-arm64.tar.gz` | `prebuilds/midi-win32-arm64/node-napi-v7.node` |
 | `midi-darwin-x64.tar.gz` | `prebuilds/midi-darwin-x64/node-napi-v7.node` |
 | `midi-darwin-arm64.tar.gz` | `prebuilds/midi-darwin-arm64/node-napi-v7.node` |
-| `midi-linux-x64.tar.gz` | `prebuilds/midi-linux-x64/node-napi-v7.node` (glibc 2.31 or newer) |
-| `midi-linux-arm64.tar.gz` | `prebuilds/midi-linux-arm64/node-napi-v7.node` (glibc 2.31 or newer) |
+| `midi-linux-x64.tar.gz` | `prebuilds/midi-linux-x64/node-napi-v7.node` |
+| `midi-linux-arm64.tar.gz` | `prebuilds/midi-linux-arm64/node-napi-v7.node` |
 | `SHA256SUMS` | sha256 of each archive |
+
+The Linux binaries are built in Debian bullseye, as upstream's are. Measured on `strdltn-v3.9.0-1`, they need
+glibc 2.14 (x64) or 2.17 (arm64) and libstdc++ `GLIBCXX_3.4.21`, plus `libasound.so.2` at run time.
 
 The layout and file names are those of the npm package's `prebuilds/` folder, so `load-native.js` (through
 `pkg-prebuilds`) finds them in place. Each archive and each `.node` file has an attestation:
