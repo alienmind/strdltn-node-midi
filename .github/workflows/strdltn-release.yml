@@ -1,0 +1,139 @@
+# Builds the native addon for every desktop platform strdltn supports and publishes it as a GitHub Release of
+# this fork. It reuses upstream's build commands (node.yaml): `yarn run rebuild` then `pkg-prebuilds-copy`, so each
+# archive holds prebuilds/midi-<platform>-<arch>/node-napi-v7.node, the same layout as the npm package.
+# See STRDLTN.md.
+name: strdltn release
+
+on:
+  push:
+    tags:
+      - 'strdltn-v*'
+  workflow_dispatch:
+
+env:
+  NAPI_VERSION: 7
+  BINDING_NAME: midi
+  # Same floor as upstream's npm prebuilds.
+  MACOSX_DEPLOYMENT_TARGET: '10.13'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    # Linux builds inside Debian bullseye (glibc 2.31), as upstream does, so the binary loads on older distros than
+    # the runner's own Ubuntu 24.04 (glibc 2.39). The runner is native for the arch, so no emulation.
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: win32, arch: x64, os: windows-latest }
+          - { platform: win32, arch: arm64, os: windows-11-arm }
+          - { platform: darwin, arch: x64, os: macos-15-intel }
+          - { platform: darwin, arch: arm64, os: macos-15 }
+          - { platform: linux, arch: x64, os: ubuntu-24.04, container: 'node:22-bullseye' }
+          - { platform: linux, arch: arm64, os: ubuntu-24.04-arm, container: 'node:22-bullseye' }
+    steps:
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # bullseye is EOL and its packages moved to archive.debian.org
+          sed -i -E 's#https?://(deb|security)\.debian\.org/#http://archive.debian.org/#g' /etc/apt/sources.list
+          apt-get update
+          apt-get install -y libasound2-dev
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Node.js
+        if: runner.os != 'Linux'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.x
+
+      - name: Build
+        shell: bash
+        env:
+          CI: true
+          npm_config_build_from_source: true
+        run: |
+          corepack enable
+          yarn install
+          yarn run rebuild --arch=${{ matrix.arch }}
+          yarn pkg-prebuilds-copy --baseDir build/Release --source $BINDING_NAME.node --name=$BINDING_NAME --strip --napi_version=$NAPI_VERSION --arch=${{ matrix.arch }}
+          ls -lR prebuilds
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          node -e '
+            const b = require(process.argv[1]);
+            if (typeof b.Input !== "function" || typeof b.Output !== "function") throw new Error("missing exports");
+            try {
+              const i = new b.Input(() => {});
+              const o = new b.Output();
+              console.log("inputs", i.getPortCount(), "outputs", o.getPortCount());
+              i.destroy(); o.destroy();
+            } catch (e) {
+              // Hosted Linux runners have a kernel without ALSA, so RtMidi cannot open the sequencer there; the
+              // binary loaded, which is what this step can prove on Linux.
+              if (process.platform !== "linux") throw e;
+              console.log("loaded; no ALSA sequencer on this runner:", e.message);
+            }
+          ' "$PWD/prebuilds/midi-${{ matrix.platform }}-${{ matrix.arch }}/node-napi-v7.node"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: midi-${{ matrix.platform }}-${{ matrix.arch }}
+          path: prebuilds
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir out
+          # Each artifact holds midi-<platform>-<arch>/node-napi-v7.node; the archive puts it under prebuilds/.
+          for dir in artifacts/midi-*; do
+            key=$(basename "$dir")
+            mkdir -p "stage/$key/prebuilds"
+            cp -r "$dir/$key" "stage/$key/prebuilds/"
+            tar -C "stage/$key" -czf "out/$key.tar.gz" --owner=0 --group=0 --numeric-owner prebuilds
+            tar -tzvf "out/$key.tar.gz"
+          done
+          cd out
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            out/*.tar.gz
+            artifacts/midi-*/midi-*/*.node
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+            --notes "Native addon of node-midi built from this tag by the strdltn release workflow. See STRDLTN.md."
